@@ -1,0 +1,27 @@
+// Copyright (c) 2026 SafetyCulture Pty Ltd. All Rights Reserved.
+syntax = "proto3";
+package example;
+
+import "s12/flags/permissions/permissions.proto";
+
+option go_package = "github.com/SafetyCulture/s12-proto/protobuf/protoc-gen-s12perm/example";
+
+service Aliases {
+    rpc Unary(AliasRequest) returns (AliasResponse) {
+        option (s12.flags.permissions.required_flags) = "write:example";
+        option (s12.flags.permissions.required_flag_aliases) = { flag: "write:example" alias: "write:legacy" };
+    }
+    rpc ServerStream(AliasRequest) returns (stream AliasResponse) {
+        option (s12.flags.permissions.required_flags) = "write:example";
+        option (s12.flags.permissions.required_flag_aliases) = { flag: "write:example" alias: "write:legacy" };
+    }
+    rpc OneOfTwoAliased(AliasRequest) returns (AliasResponse) {
+        option (s12.flags.permissions.required_flags) = "write:example";
+        option (s12.flags.permissions.required_flags) = "read:users";
+        option (s12.flags.permissions.required_flag_aliases) = { flag: "write:example" alias: "write:legacy" };
+    }
+}
+
+message AliasRequest {}
+
+message AliasResponse {}
