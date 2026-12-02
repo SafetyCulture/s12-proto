@@ -129,9 +129,15 @@ func TestAliasAcceptsFlagOrAlias(t *testing.T) {
 		method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{{"write:example", "write:legacy"}}},
 		method{name: "Stream", streaming: true, flags: []string{"write:example"}, aliases: [][2]string{{"write:example", "write:legacy"}}},
 	)
-	check := `if !scopes.IsAdmin() && !(c.HasPermission(jwtclaims.Permission("write:example")) || c.HasPermission(jwtclaims.Permission("write:legacy"))) {`
-	if n := strings.Count(code, check); n != 2 {
-		t.Errorf("found the aliased check %d times, want once per interceptor:\n%s", n, code)
+	checks := []string{
+		`flagOK0 := c.HasPermission(jwtclaims.Permission("write:example"))`,
+		`aliasOK0 = !flagOK0 && c.HasPermission(jwtclaims.Permission("write:legacy"))`,
+		`if !(flagOK0 || aliasOK0) {`,
+	}
+	for _, check := range checks {
+		if n := strings.Count(code, check); n != 2 {
+			t.Errorf("found\n\t%s\n%d times, want once per interceptor:\n%s", check, n, code)
+		}
 	}
 	assertContains(t, code, `"/test.Svc/Unary"`, `"/test.Svc/Stream"`)
 }
@@ -143,7 +149,9 @@ func TestAliasOnOneOfTwoFlags(t *testing.T) {
 		aliases: [][2]string{{"write:example", "write:legacy"}},
 	})
 	assertContains(t, code,
-		`if !scopes.IsAdmin() && !(c.HasPermission(jwtclaims.Permission("read:users")) && (c.HasPermission(jwtclaims.Permission("write:example")) || c.HasPermission(jwtclaims.Permission("write:legacy")))) {`,
+		`flagOK0 := c.HasPermission(jwtclaims.Permission("write:example"))`,
+		`aliasOK0 = !flagOK0 && c.HasPermission(jwtclaims.Permission("write:legacy"))`,
+		`if !(c.HasPermission(jwtclaims.Permission("read:users")) && (flagOK0 || aliasOK0)) {`,
 	)
 }
 
@@ -154,7 +162,13 @@ func TestAliasesOnEveryFlag(t *testing.T) {
 		aliases: [][2]string{{"write:example", "write:legacy"}, {"read:users", "read:people"}},
 	})
 	assertContains(t, code,
-		`if !scopes.IsAdmin() && !((c.HasPermission(jwtclaims.Permission("read:users")) || c.HasPermission(jwtclaims.Permission("read:people"))) && (c.HasPermission(jwtclaims.Permission("write:example")) || c.HasPermission(jwtclaims.Permission("write:legacy")))) {`,
+		`flagOK0 := c.HasPermission(jwtclaims.Permission("read:users"))`,
+		`aliasOK0 = !flagOK0 && c.HasPermission(jwtclaims.Permission("read:people"))`,
+		`flagOK1 := c.HasPermission(jwtclaims.Permission("write:example"))`,
+		`aliasOK1 = !flagOK1 && c.HasPermission(jwtclaims.Permission("write:legacy"))`,
+		`if !((flagOK0 || aliasOK0) && (flagOK1 || aliasOK1)) {`,
+		`s12permSvcLogAliasUse("/test.Svc/Unary", "read:users", "read:people")`,
+		`s12permSvcLogAliasUse("/test.Svc/Unary", "write:example", "write:legacy")`,
 	)
 }
 
@@ -168,18 +182,45 @@ func TestNoAliasesKeepsSingleHasPermissionCall(t *testing.T) {
 	)
 }
 
-func TestAliasWithRequiredScopeEmitsBothChecks(t *testing.T) {
+func TestAliasUseLoggedOnlyForAliasedMethods(t *testing.T) {
+	code := generatedCode(t,
+		method{name: "Aliased", flags: []string{"write:example"}, aliases: [][2]string{{"write:example", "write:legacy"}}},
+		method{name: "Plain", flags: []string{"read:users"}},
+	)
+	assertContains(t, code,
+		`if aliasOK0 {`,
+		`s12permSvcLogAliasUse("/test.Svc/Aliased", "write:example", "write:legacy")`,
+		`var s12permSvcAliasUses sync.Map`,
+		`log.Printf("s12perm: %s admitted on alias %q for flag %q", method, alias, flag)`,
+	)
+	if n := strings.Count(code, `s12permSvcLogAliasUse("`); n != 1 {
+		t.Errorf("found %d alias-use log calls, want 1 for the one aliased unary method:\n%s", n, code)
+	}
+
+	plain := generatedCode(t,
+		method{name: "Plain", flags: []string{"read:users"}},
+		method{name: "Stream", streaming: true, flags: []string{"write:example"}},
+	)
+	for _, unwanted := range []string{"sync", "LogAliasUse", "AliasUses", "aliasOK", "flagOK"} {
+		if strings.Contains(plain, unwanted) {
+			t.Errorf("generated code without aliases contains %q:\n%s", unwanted, plain)
+		}
+	}
+}
+
+func TestAliasUseLoggedAfterScopeCheck(t *testing.T) {
 	code := generatedCode(t,
 		method{name: "Unary", flags: []string{"write:example"}, scope: "user", aliases: [][2]string{{"write:example", "write:legacy"}}},
 		method{name: "Stream", streaming: true, flags: []string{"write:example"}, scope: "user", aliases: [][2]string{{"write:example", "write:legacy"}}},
 	)
-	checks := []string{
-		`if !scopes.IsAdmin() && !(c.HasPermission(jwtclaims.Permission("write:example")) || c.HasPermission(jwtclaims.Permission("write:legacy"))) {`,
-		`if !scopes.Contains("user") {`,
-	}
-	for _, check := range checks {
-		if n := strings.Count(code, check); n != 2 {
-			t.Errorf("found\n\t%s\n%d times, want once per interceptor:\n%s", check, n, code)
+	for _, m := range []string{"Unary", "Stream"} {
+		body := code[strings.Index(code, `if info.FullMethod == "/test.Svc/`+m+`"`):]
+		flagCheck := strings.Index(body, `if !(flagOK0 || aliasOK0) {`)
+		scopeCheck := strings.Index(body, `if !scopes.Contains("user") {`)
+		logCall := strings.Index(body, `s12permSvcLogAliasUse("/test.Svc/`+m+`"`)
+		if flagCheck < 0 || scopeCheck < flagCheck || logCall < scopeCheck {
+			t.Errorf("%s: want the flag check, then the scope check, then the alias-use log; got offsets %d, %d, %d:\n%s",
+				m, flagCheck, scopeCheck, logCall, code)
 		}
 	}
 }
@@ -191,7 +232,9 @@ func TestSharedAliasAcrossFlags(t *testing.T) {
 		aliases: [][2]string{{"write:a", "write:legacy"}, {"write:b", "write:legacy"}},
 	})
 	assertContains(t, code,
-		`if !scopes.IsAdmin() && !((c.HasPermission(jwtclaims.Permission("write:a")) || c.HasPermission(jwtclaims.Permission("write:legacy"))) && (c.HasPermission(jwtclaims.Permission("write:b")) || c.HasPermission(jwtclaims.Permission("write:legacy")))) {`,
+		`aliasOK0 = !flagOK0 && c.HasPermission(jwtclaims.Permission("write:legacy"))`,
+		`aliasOK1 = !flagOK1 && c.HasPermission(jwtclaims.Permission("write:legacy"))`,
+		`if !((flagOK0 || aliasOK0) && (flagOK1 || aliasOK1)) {`,
 	)
 }
 
@@ -211,6 +254,18 @@ func TestValidAliasesGenerate(t *testing.T) {
 		{
 			name:   "shared alias domain at different privileges",
 			method: method{name: "Unary", flags: []string{"write:a", "write:b"}, aliases: [][2]string{{"write:a", "write:legacy"}, {"write:b", "admin:legacy"}}},
+		},
+		{
+			name:   "alias tightens its flag within a domain",
+			method: method{name: "Unary", flags: []string{"admin:foo"}, aliases: [][2]string{{"admin:foo", "write:foo"}}},
+		},
+		{
+			name:   "alias in the domain of another required flag",
+			method: method{name: "Unary", flags: []string{"write:paths", "read:training"}, aliases: [][2]string{{"write:paths", "write:training"}}},
+		},
+		{
+			name:   "alias below another required flag in its domain",
+			method: method{name: "Unary", flags: []string{"write:a", "admin:b"}, aliases: [][2]string{{"write:a", "read:b"}}},
 		},
 		{
 			name:   "malformed unaliased required flag is left alone",
@@ -257,27 +312,7 @@ func TestInvalidAliasesFailGeneration(t *testing.T) {
 		{
 			name:    "alias is another required flag",
 			method:  method{name: "Unary", flags: []string{"write:example", "read:users"}, aliases: [][2]string{{"write:example", "read:users"}}},
-			wantErr: `alias "read:users" of flag "write:example" shares domain "users" with required flag "read:users"`,
-		},
-		{
-			name:    "alias shares a domain with another required flag",
-			method:  method{name: "Unary", flags: []string{"write:a", "admin:b"}, aliases: [][2]string{{"write:a", "read:b"}}},
-			wantErr: `alias "read:b" of flag "write:a" shares domain "b" with required flag "admin:b"`,
-		},
-		{
-			name:    "alias at a higher privilege than another required flag",
-			method:  method{name: "Unary", flags: []string{"write:a", "write:b"}, aliases: [][2]string{{"write:a", "admin:b"}}},
-			wantErr: `alias "admin:b" of flag "write:a" shares domain "b" with required flag "write:b"`,
-		},
-		{
-			name:    "alias weakens its own flag",
-			method:  method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{{"write:example", "read:example"}}},
-			wantErr: `alias "read:example" of flag "write:example" is in the flag's own domain "example"`,
-		},
-		{
-			name:    "alias strengthens its own flag",
-			method:  method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{{"write:example", "admin:example"}}},
-			wantErr: `alias "admin:example" of flag "write:example" is in the flag's own domain "example"`,
+			wantErr: `alias "read:users" of flag "write:example" is also a required flag`,
 		},
 		{
 			name: "duplicate flag and alias pair",

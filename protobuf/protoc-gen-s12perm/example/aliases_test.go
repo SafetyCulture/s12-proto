@@ -1,7 +1,10 @@
 package example_test
 
 import (
+	"bytes"
 	"context"
+	"log"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -204,6 +207,101 @@ func TestAliasesPermissionsStreamInterceptor(t *testing.T) {
 			checkResult(t, err, tt.shouldErr)
 			if wantHandled := !tt.shouldErr; handled != wantHandled {
 				t.Errorf("Handler ran = %v, want %v", handled, wantHandled)
+			}
+		})
+	}
+}
+
+// captureLog sends the standard logger to a buffer, without timestamps, until
+// the test ends.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	out, flags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(out)
+		log.SetFlags(flags)
+	})
+	return &buf
+}
+
+// Aliases/LogsAliasUse and Aliases/LogsAliasUseStream require write:example,
+// aliased to write:legacy, and are called only here: the alias-use log fires
+// once per process, so a call from another test, or a second run under
+// -count, would take the first line. The steps run in order.
+var aliasUseLogSteps = [...]struct {
+	name        string
+	scope       []string
+	permissions []jwtclaims.Permission
+	shouldErr   bool
+	wantLog     string
+}{
+	{
+		name:        "holding the flag should not log alias use",
+		scope:       []string{"user"},
+		permissions: []jwtclaims.Permission{"write:example"},
+	},
+	{
+		name:        "a denied call should log only the denial",
+		scope:       []string{"user"},
+		permissions: []jwtclaims.Permission{"write:folders"},
+		shouldErr:   true,
+		wantLog:     "s12perm: claims does not contain the required permissions\n",
+	},
+	{
+		name:        "admin scope holding the alias should not log alias use",
+		scope:       []string{"admin"},
+		permissions: []jwtclaims.Permission{"write:legacy"},
+	},
+	{
+		name:        "the first call admitted on the alias should log once",
+		scope:       []string{"user"},
+		permissions: []jwtclaims.Permission{"write:legacy"},
+		wantLog:     `s12perm: METHOD admitted on alias "write:legacy" for flag "write:example"` + "\n",
+	},
+	{
+		name:        "a repeat call admitted on the alias should not log again",
+		scope:       []string{"user"},
+		permissions: []jwtclaims.Permission{"write:legacy"},
+	},
+	{
+		name:        "the flag and the alias together should not log alias use",
+		scope:       []string{"user"},
+		permissions: []jwtclaims.Permission{"write:example", "write:legacy"},
+	},
+}
+
+func TestAliasUseLogUnaryInterceptor(t *testing.T) {
+	const method = "/example.Aliases/LogsAliasUse"
+	interceptor := example.AliasesPermissionsUnaryInterceptor()
+	handler := func(_ context.Context, _ interface{}) (interface{}, error) { return nil, nil }
+	for _, tt := range aliasUseLogSteps {
+		t.Run(tt.name, func(t *testing.T) {
+			buf := captureLog(t)
+			ctx := aliasCaseContext(aliasCase{scope: tt.scope, permissions: tt.permissions})
+			_, err := interceptor(ctx, nil, &grpc.UnaryServerInfo{FullMethod: method}, handler)
+			checkResult(t, err, tt.shouldErr)
+			if want := strings.ReplaceAll(tt.wantLog, "METHOD", method); buf.String() != want {
+				t.Errorf("log output = %q, want %q", buf.String(), want)
+			}
+		})
+	}
+}
+
+func TestAliasUseLogStreamInterceptor(t *testing.T) {
+	const method = "/example.Aliases/LogsAliasUseStream"
+	interceptor := example.AliasesPermissionsStreamInterceptor()
+	handler := func(_ interface{}, _ grpc.ServerStream) error { return nil }
+	for _, tt := range aliasUseLogSteps {
+		t.Run(tt.name, func(t *testing.T) {
+			buf := captureLog(t)
+			ctx := aliasCaseContext(aliasCase{scope: tt.scope, permissions: tt.permissions})
+			err := interceptor(nil, stubServerStream{ctx: ctx}, &grpc.StreamServerInfo{FullMethod: method}, handler)
+			checkResult(t, err, tt.shouldErr)
+			if want := strings.ReplaceAll(tt.wantLog, "METHOD", method); buf.String() != want {
+				t.Errorf("log output = %q, want %q", buf.String(), want)
 			}
 		})
 	}
