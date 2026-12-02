@@ -45,6 +45,17 @@ protoc \
   path/to/*.proto
 ```
 
+**Claim aliases**: `required_flag_aliases` lets one required flag also be satisfied by one other claim, to migrate a method from an old claim to a new one without locking out holders of the old claim. Declare the new claim in `required_flags`, alias the old one, and delete the alias once the old claim's holders have moved over. It is a migration aid, not a general OR:
+
+```proto
+rpc PublishExample(Request) returns (Response) {
+  option (s12.flags.permissions.required_flags) = "admin:example";
+  option (s12.flags.permissions.required_flag_aliases) = { flag: "admin:example" alias: "admin:legacy" };
+}
+```
+
+The flag and its alias are each checked with `HasPermission`, so a higher level of either satisfies it, and every required flag must still be met. A flag may have only one alias, and generation fails if an alias names a flag that isn't in `required_flags`, equals its flag or another of the method's `required_flags`, or leaves either field empty. A method without aliases generates the same code as before aliases existed.
+
 ---
 
 ## protoc-gen-logger

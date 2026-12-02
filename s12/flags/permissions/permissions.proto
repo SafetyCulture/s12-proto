@@ -20,4 +20,32 @@ extend google.protobuf.MethodOptions {
   //       option (s12.flags.permissions.required_scope) = "admin"
   //     }
   optional string required_scope = 20101;
+  // Aliases for entries of required_flags. An alias is the one other claim
+  // accepted in place of a required flag while a migration from one claim to
+  // another completes; it is not a general OR. Declare the claim the method
+  // should end up requiring in required_flags, alias the claim being migrated
+  // away from, and delete the alias once its holders have moved over.
+  //
+  // A flag has at most one alias. The alias is checked as a permission in its
+  // own right, so a higher level of it satisfies it (admin:legacy satisfies an
+  // alias of write:legacy). Every required flag must still be satisfied, by
+  // itself or its alias. Generation fails when an alias names a flag that is
+  // not in required_flags, a flag has more than one alias, an alias equals its
+  // flag or another of the method's required_flags, or either field is empty.
+  // For example:
+  //     rpc PublishExample(Request) returns (Response) {
+  //       option (s12.flags.permissions.required_flags) = "admin:example";
+  //       option (s12.flags.permissions.required_flag_aliases) = { flag: "admin:example" alias: "admin:legacy" };
+  //     }
+  repeated FlagAlias required_flag_aliases = 20102;
+}
+
+// FlagAlias names a claim that also satisfies one of a method's required_flags.
+// See required_flag_aliases.
+message FlagAlias {
+  // The required flag this alias applies to. Must be one of the method's
+  // required_flags.
+  optional string flag = 1;
+  // The claim also accepted for flag.
+  optional string alias = 2;
 }
