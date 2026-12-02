@@ -68,6 +68,11 @@ extend google.protobuf.FieldOptions {
   optional bool pii = 65224;
   // Validates machine/opaque strings (tokens, cursors, CEL/filter expressions) by size and encoding only
   optional MachineGeneratedRules machine_generated = 65225;
+  // Marks a field as a secret (signing key, token, password). Does not validate
+  // or constrain the value; it's metadata for consumers that redact by
+  // reflection. Unlike pii, a secret stays masked even for callers who are
+  // allowed to see PII.
+  optional bool secret = 65227;
 }
 
 extend google.protobuf.MessageOptions {
