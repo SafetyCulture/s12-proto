@@ -33,6 +33,12 @@ func AliasesPermissionsUnaryInterceptor() grpc.UnaryServerInterceptor {
 				return ctx, status.Errorf(codes.PermissionDenied, "Permission Denied")
 			}
 		}
+		if info.FullMethod == "/example.Aliases/SharedAlias" {
+			if !scopes.IsAdmin() && !((c.HasPermission(jwtclaims.Permission("write:a")) || c.HasPermission(jwtclaims.Permission("write:legacy"))) && (c.HasPermission(jwtclaims.Permission("write:b")) || c.HasPermission(jwtclaims.Permission("write:legacy")))) {
+				log.Println("s12perm: claims does not contain the required permissions")
+				return ctx, status.Errorf(codes.PermissionDenied, "Permission Denied")
+			}
+		}
 		return handler(ctx, req)
 	}
 }

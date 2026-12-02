@@ -18,6 +18,7 @@ type method struct {
 	name      string
 	streaming bool
 	flags     []string
+	scope     string
 	aliases   [][2]string // flag, alias
 }
 
@@ -44,6 +45,9 @@ func generate(t *testing.T, methods ...method) *pluginpb.CodeGeneratorResponse {
 		opts := &descriptorpb.MethodOptions{}
 		if len(m.flags) > 0 {
 			proto.SetExtension(opts, permissions.E_RequiredFlags, m.flags)
+		}
+		if m.scope != "" {
+			proto.SetExtension(opts, permissions.E_RequiredScope, m.scope)
 		}
 		if len(m.aliases) > 0 {
 			var aliases []*permissions.FlagAlias
@@ -164,6 +168,63 @@ func TestNoAliasesKeepsSingleHasPermissionCall(t *testing.T) {
 	)
 }
 
+func TestAliasWithRequiredScopeEmitsBothChecks(t *testing.T) {
+	code := generatedCode(t,
+		method{name: "Unary", flags: []string{"write:example"}, scope: "user", aliases: [][2]string{{"write:example", "write:legacy"}}},
+		method{name: "Stream", streaming: true, flags: []string{"write:example"}, scope: "user", aliases: [][2]string{{"write:example", "write:legacy"}}},
+	)
+	checks := []string{
+		`if !scopes.IsAdmin() && !(c.HasPermission(jwtclaims.Permission("write:example")) || c.HasPermission(jwtclaims.Permission("write:legacy"))) {`,
+		`if !scopes.Contains("user") {`,
+	}
+	for _, check := range checks {
+		if n := strings.Count(code, check); n != 2 {
+			t.Errorf("found\n\t%s\n%d times, want once per interceptor:\n%s", check, n, code)
+		}
+	}
+}
+
+func TestSharedAliasAcrossFlags(t *testing.T) {
+	code := generatedCode(t, method{
+		name:    "Unary",
+		flags:   []string{"write:a", "write:b"},
+		aliases: [][2]string{{"write:a", "write:legacy"}, {"write:b", "write:legacy"}},
+	})
+	assertContains(t, code,
+		`if !scopes.IsAdmin() && !((c.HasPermission(jwtclaims.Permission("write:a")) || c.HasPermission(jwtclaims.Permission("write:legacy"))) && (c.HasPermission(jwtclaims.Permission("write:b")) || c.HasPermission(jwtclaims.Permission("write:legacy")))) {`,
+	)
+}
+
+func TestValidAliasesGenerate(t *testing.T) {
+	tests := []struct {
+		name   string
+		method method
+	}{
+		{
+			name:   "camelCase domains",
+			method: method{name: "Unary", flags: []string{"read:pathsAccess"}, aliases: [][2]string{{"read:pathsAccess", "read:reportPreferences"}}},
+		},
+		{
+			name:   "admin privilege on both",
+			method: method{name: "Unary", flags: []string{"admin:paths"}, aliases: [][2]string{{"admin:paths", "admin:training"}}},
+		},
+		{
+			name:   "shared alias domain at different privileges",
+			method: method{name: "Unary", flags: []string{"write:a", "write:b"}, aliases: [][2]string{{"write:a", "write:legacy"}, {"write:b", "admin:legacy"}}},
+		},
+		{
+			name:   "malformed unaliased required flag is left alone",
+			method: method{name: "Unary", flags: []string{"write:example", "Legacy Flag"}, aliases: [][2]string{{"write:example", "write:legacy"}}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			generatedCode(t, tt.method)
+		})
+	}
+}
+
 func TestInvalidAliasesFailGeneration(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -196,7 +257,40 @@ func TestInvalidAliasesFailGeneration(t *testing.T) {
 		{
 			name:    "alias is another required flag",
 			method:  method{name: "Unary", flags: []string{"write:example", "read:users"}, aliases: [][2]string{{"write:example", "read:users"}}},
-			wantErr: `alias "read:users" of flag "write:example" is also a required flag`,
+			wantErr: `alias "read:users" of flag "write:example" shares domain "users" with required flag "read:users"`,
+		},
+		{
+			name:    "alias shares a domain with another required flag",
+			method:  method{name: "Unary", flags: []string{"write:a", "admin:b"}, aliases: [][2]string{{"write:a", "read:b"}}},
+			wantErr: `alias "read:b" of flag "write:a" shares domain "b" with required flag "admin:b"`,
+		},
+		{
+			name:    "alias at a higher privilege than another required flag",
+			method:  method{name: "Unary", flags: []string{"write:a", "write:b"}, aliases: [][2]string{{"write:a", "admin:b"}}},
+			wantErr: `alias "admin:b" of flag "write:a" shares domain "b" with required flag "write:b"`,
+		},
+		{
+			name:    "alias weakens its own flag",
+			method:  method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{{"write:example", "read:example"}}},
+			wantErr: `alias "read:example" of flag "write:example" is in the flag's own domain "example"`,
+		},
+		{
+			name:    "alias strengthens its own flag",
+			method:  method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{{"write:example", "admin:example"}}},
+			wantErr: `alias "admin:example" of flag "write:example" is in the flag's own domain "example"`,
+		},
+		{
+			name: "duplicate flag and alias pair",
+			method: method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{
+				{"write:example", "write:legacy"},
+				{"write:example", "write:legacy"},
+			}},
+			wantErr: `flag "write:example" has duplicate alias "write:legacy"`,
+		},
+		{
+			name:    "empty FlagAlias",
+			method:  method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{{"", ""}}},
+			wantErr: `an entry has neither a flag nor an alias`,
 		},
 		{
 			name:    "empty flag",
@@ -207,6 +301,66 @@ func TestInvalidAliasesFailGeneration(t *testing.T) {
 			name:    "empty alias",
 			method:  method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{{"write:example", ""}}},
 			wantErr: `flag "write:example" has an empty alias`,
+		},
+		{
+			name:    "alias privilege unknown",
+			method:  method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{{"write:example", "manage:training"}}},
+			wantErr: `alias "manage:training" of flag "write:example" is not a <privilege>:<domain> claim`,
+		},
+		{
+			name:    "alias privilege not lowercase",
+			method:  method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{{"write:example", "Write:legacy"}}},
+			wantErr: `alias "Write:legacy" of flag "write:example" is not a <privilege>:<domain> claim`,
+		},
+		{
+			name:    "alias without a domain separator",
+			method:  method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{{"write:example", "legacy"}}},
+			wantErr: `alias "legacy" of flag "write:example" is not a <privilege>:<domain> claim`,
+		},
+		{
+			name:    "alias with an empty domain",
+			method:  method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{{"write:example", "write:"}}},
+			wantErr: `alias "write:" of flag "write:example" is not a <privilege>:<domain> claim`,
+		},
+		{
+			name:    "alias with an extra colon",
+			method:  method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{{"write:example", "write:legacy:extra"}}},
+			wantErr: `alias "write:legacy:extra" of flag "write:example" is not a <privilege>:<domain> claim`,
+		},
+		{
+			name:    "alias with trailing whitespace",
+			method:  method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{{"write:example", "write:legacy "}}},
+			wantErr: `alias "write:legacy " of flag "write:example" is not a <privilege>:<domain> claim`,
+		},
+		{
+			name:    "alias with leading whitespace",
+			method:  method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{{"write:example", " write:legacy"}}},
+			wantErr: `alias " write:legacy" of flag "write:example" is not a <privilege>:<domain> claim`,
+		},
+		{
+			name:    "alias with inner whitespace",
+			method:  method{name: "Unary", flags: []string{"write:example"}, aliases: [][2]string{{"write:example", "write:leg acy"}}},
+			wantErr: `alias "write:leg acy" of flag "write:example" is not a <privilege>:<domain> claim`,
+		},
+		{
+			name:    "flag privilege unknown",
+			method:  method{name: "Unary", flags: []string{"manage:example"}, aliases: [][2]string{{"manage:example", "write:legacy"}}},
+			wantErr: `flag "manage:example" is not a <privilege>:<domain> claim`,
+		},
+		{
+			name:    "flag privilege not lowercase",
+			method:  method{name: "Unary", flags: []string{"Write:example"}, aliases: [][2]string{{"Write:example", "write:legacy"}}},
+			wantErr: `flag "Write:example" is not a <privilege>:<domain> claim`,
+		},
+		{
+			name:    "flag without a domain separator",
+			method:  method{name: "Unary", flags: []string{"example"}, aliases: [][2]string{{"example", "write:legacy"}}},
+			wantErr: `flag "example" is not a <privilege>:<domain> claim`,
+		},
+		{
+			name:    "flag with an extra colon",
+			method:  method{name: "Unary", flags: []string{"write:example:extra"}, aliases: [][2]string{{"write:example:extra", "write:legacy"}}},
+			wantErr: `flag "write:example:extra" is not a <privilege>:<domain> claim`,
 		},
 		{
 			name:    "streaming method",

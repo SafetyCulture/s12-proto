@@ -54,7 +54,32 @@ rpc PublishExample(Request) returns (Response) {
 }
 ```
 
-The flag and its alias are each checked with `HasPermission`, so a higher level of either satisfies it, and every required flag must still be met. A flag may have only one alias, and generation fails if an alias names a flag that isn't in `required_flags`, equals its flag or another of the method's `required_flags`, or leaves either field empty. A method without aliases generates the same code as before aliases existed.
+The flag and its alias are each checked with `HasPermission`, so a higher level of either satisfies it, and every required flag must still be met. A method without aliases generates the same code as before aliases existed.
+
+Generation fails when:
+
+- an entry leaves its flag or alias empty, or names a flag that isn't in `required_flags`
+- a flag has more than one alias, or lists the same alias twice
+- an aliased flag or an alias isn't a `<privilege>:<domain>` claim, where the privilege is exactly `read`, `write` or `admin` (lowercase) and the domain is non-empty and case-sensitive (`reportPreferences` is valid), with no whitespace and no further `:`. `HasPermission` ignores a held claim that doesn't parse and refuses a required one, so a malformed alias would lock out every holder of the old claim. Required flags without an alias aren't checked.
+- an alias is in the same domain as its own flag. Privileges stack within a domain (`admin` > `write` > `read`), so a lower alias weakens the method and a higher one adds nothing.
+- an alias is in the same domain as any other of the method's `required_flags`, since one claim could then satisfy both checks, or bypass the aliased flag. A required flag that doesn't parse is skipped for this check.
+
+**Sharing an alias**: two flags on one method may name the same alias. This is the supported way to split one old claim into two new ones:
+
+```proto
+rpc UpdateExample(Request) returns (Response) {
+  option (s12.flags.permissions.required_flags) = "write:a";
+  option (s12.flags.permissions.required_flags) = "write:b";
+  option (s12.flags.permissions.required_flag_aliases) = { flag: "write:a" alias: "write:legacy" };
+  option (s12.flags.permissions.required_flag_aliases) = { flag: "write:b" alias: "write:legacy" };
+}
+```
+
+A holder of `write:legacy` alone satisfies both flags, as does `write:a` with `write:b`, or either new claim with `write:legacy`. Shared aliases may also differ in privilege within their own domain (`write:legacy` on one flag, `admin:legacy` on another).
+
+**Upgrade order**: upgrade `protoc-gen-s12perm` first, or together with `s12/flags/permissions/permissions.proto`, before adding an alias. An older plugin doesn't know extension `20102`, so it generates without error but ignores the alias, locking out holders of the old claim. Upgrading the plugin alone is safe, since output for methods without aliases doesn't change.
+
+**Retiring an alias**: the generated interceptor doesn't report whether a caller was let in by the flag or by its alias, so retire an alias once the permission backfill to the new claim is confirmed (or on your own telemetry).
 
 ---
 

@@ -107,6 +107,53 @@ var oneOfTwoAliasedCases = [...]aliasCase{
 	},
 }
 
+// Aliases/SharedAlias requires write:a and write:b, both aliased to write:legacy.
+var sharedAliasCases = [...]aliasCase{
+	{
+		name:        "the shared alias alone should not return an error",
+		scope:       []string{"user"},
+		permissions: []jwtclaims.Permission{"write:legacy"},
+	},
+	{
+		name:        "both flags should not return an error",
+		scope:       []string{"user"},
+		permissions: []jwtclaims.Permission{"write:a", "write:b"},
+	},
+	{
+		name:        "one flag and the shared alias should not return an error",
+		scope:       []string{"user"},
+		permissions: []jwtclaims.Permission{"write:a", "write:legacy"},
+	},
+	{
+		name:        "a higher level of the shared alias should not return an error",
+		scope:       []string{"user"},
+		permissions: []jwtclaims.Permission{"admin:legacy"},
+	},
+	{
+		name:        "a lower level of the shared alias should return an error",
+		scope:       []string{"user"},
+		permissions: []jwtclaims.Permission{"read:legacy"},
+		shouldErr:   true,
+	},
+	{
+		name:        "one flag alone should return an error",
+		scope:       []string{"user"},
+		permissions: []jwtclaims.Permission{"write:a"},
+		shouldErr:   true,
+	},
+	{
+		name:        "the other flag alone should return an error",
+		scope:       []string{"user"},
+		permissions: []jwtclaims.Permission{"write:b"},
+		shouldErr:   true,
+	},
+	{
+		name:        "admin scope should bypass the permission check",
+		scope:       []string{"admin"},
+		permissions: []jwtclaims.Permission{},
+	},
+}
+
 func aliasCaseContext(tt aliasCase) context.Context {
 	ctx := context.WithValue(context.Background(), credentials.ContextKeyCredentialsScope, credentials.Scope(tt.scope))
 	return context.WithValue(ctx, jwtclaims.ContextKeyS12JWTClaims, jwtclaims.S12JWTClaims{Permissions: tt.permissions})
@@ -137,6 +184,10 @@ func TestAliasesPermissionsUnaryInterceptor(t *testing.T) {
 
 func TestAliasesOneOfTwoAliasedPermissionsUnaryInterceptor(t *testing.T) {
 	runUnaryAliasCases(t, "/example.Aliases/OneOfTwoAliased", oneOfTwoAliasedCases[:])
+}
+
+func TestAliasesSharedAliasPermissionsUnaryInterceptor(t *testing.T) {
+	runUnaryAliasCases(t, "/example.Aliases/SharedAlias", sharedAliasCases[:])
 }
 
 func TestAliasesPermissionsStreamInterceptor(t *testing.T) {

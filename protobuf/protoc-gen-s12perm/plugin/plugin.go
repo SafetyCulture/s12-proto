@@ -5,6 +5,7 @@ package plugin
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"google.golang.org/protobuf/compiler/protogen"
 	"google.golang.org/protobuf/proto"
@@ -212,16 +213,33 @@ func aliasesByFlag(md *protogen.Method) map[string]string {
 	return byFlag
 }
 
-// validateAliases enforces that each required flag has at most one alias, which
-// is a distinct claim.
+var claimPrivileges = map[string]bool{"read": true, "write": true, "admin": true}
+
+// parseClaim splits a claim into the privilege and domain jwtclaims compares.
+// jwtclaims ignores a claim that does not parse and refuses a required one, and
+// stacks privileges (admin > write > read) within a domain, so two claims on one
+// domain are never independent.
+func parseClaim(claim string) (privilege, domain string, ok bool) {
+	privilege, domain, found := strings.Cut(claim, ":")
+	if !found || !claimPrivileges[privilege] || domain == "" ||
+		strings.Contains(domain, ":") || strings.IndexFunc(domain, unicode.IsSpace) >= 0 {
+		return "", "", false
+	}
+	return privilege, domain, true
+}
+
+// validateAliases enforces that each required flag has at most one alias, that
+// the flag and alias are well-formed claims, and that the alias's domain is not
+// the domain of any of the method's required flags.
 func validateAliases(md *protogen.Method) error {
 	aliases := getFlagAliases(md)
 	if len(aliases) == 0 {
 		return nil
 	}
 
-	required := make(map[string]bool)
-	for _, flag := range getStringSliceExtension(md, permissions.E_RequiredFlags) {
+	requiredFlags := getStringSliceExtension(md, permissions.E_RequiredFlags)
+	required := make(map[string]bool, len(requiredFlags))
+	for _, flag := range requiredFlags {
 		required[flag] = true
 	}
 
@@ -232,6 +250,8 @@ func validateAliases(md *protogen.Method) error {
 	for _, a := range aliases {
 		flag, alias := a.GetFlag(), a.GetAlias()
 		switch {
+		case flag == "" && alias == "":
+			return fail("an entry has neither a flag nor an alias")
 		case flag == "":
 			return fail("alias %q has no flag", alias)
 		case alias == "":
@@ -240,13 +260,30 @@ func validateAliases(md *protogen.Method) error {
 			return fail("flag %q is not one of the method's required_flags", flag)
 		case alias == flag:
 			return fail("flag %q is aliased to itself", flag)
-		case required[alias]:
-			return fail("alias %q of flag %q is also a required flag, which would let it satisfy both", alias, flag)
+		}
+		_, flagDomain, ok := parseClaim(flag)
+		if !ok {
+			return fail("flag %q is not a <privilege>:<domain> claim with privilege read, write or admin", flag)
+		}
+		_, aliasDomain, ok := parseClaim(alias)
+		if !ok {
+			return fail("alias %q of flag %q is not a <privilege>:<domain> claim with privilege read, write or admin", alias, flag)
 		}
 		if prev, ok := seen[flag]; ok {
+			if prev == alias {
+				return fail("flag %q has duplicate alias %q", flag, alias)
+			}
 			return fail("flag %q has more than one alias (%q and %q); a flag may have only one", flag, prev, alias)
 		}
 		seen[flag] = alias
+		if aliasDomain == flagDomain {
+			return fail("alias %q of flag %q is in the flag's own domain %q", alias, flag, flagDomain)
+		}
+		for _, other := range requiredFlags {
+			if _, otherDomain, ok := parseClaim(other); ok && otherDomain == aliasDomain {
+				return fail("alias %q of flag %q shares domain %q with required flag %q", alias, flag, aliasDomain, other)
+			}
+		}
 	}
 	return nil
 }
