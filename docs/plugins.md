@@ -88,7 +88,7 @@ s12perm: /example.v1.ExampleService/PublishExample admitted on alias "admin:lega
 
 It logs once per process for each method, flag and alias, so a service still mostly serving holders of the old claim doesn't log every request. Calls admitted by the flag itself, admin-scope calls and denied calls don't log it. Files whose methods have no aliases don't get the logging code.
 
-**Retiring an alias**: once the permission backfill to the new claim is done, a process that has run for a while without logging alias use for a method has had no caller rely on the alias, and the alias can be deleted. Because the line appears only once per process, look for it across every instance since its last restart.
+**Retiring an alias**: because the line is logged once per process, its absence only shows that no call relied on the alias if your logs cover every instance from the moment it started. Once logged, later alias use by the same process is silent, so a line that has aged out of retention, or a window that starts after an instance did, proves nothing. Retire an alias once the permission backfill to the new claim is confirmed, and use the log as a check on that: after a restart of every instance (a deploy), no line across all of them since means no caller has needed the alias since then.
 
 ---
 

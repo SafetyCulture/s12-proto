@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"log"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -228,9 +230,8 @@ func captureLog(t *testing.T) *bytes.Buffer {
 }
 
 // Aliases/LogsAliasUse and Aliases/LogsAliasUseStream require write:example,
-// aliased to write:legacy, and are called only here: the alias-use log fires
-// once per process, so a call from another test, or a second run under
-// -count, would take the first line. The steps run in order.
+// aliased to write:legacy. The alias-use log fires once per process, so each
+// sequence runs alone in a fresh test process, and its steps run in order.
 var aliasUseLogSteps = [...]struct {
 	name        string
 	scope       []string
@@ -273,7 +274,29 @@ var aliasUseLogSteps = [...]struct {
 	},
 }
 
+const freshProcessEnv = "S12PERM_EXAMPLE_FRESH_PROCESS"
+
+// inFreshProcess reports whether this process is a rerun of the calling test
+// alone. When it is not, it starts that rerun in a new process and fails the
+// test if the rerun fails.
+func inFreshProcess(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv(freshProcessEnv) == t.Name() {
+		return true
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1", "-test.v")
+	cmd.Env = append(os.Environ(), freshProcessEnv+"="+t.Name())
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()+" ") {
+		t.Fatalf("%s in a fresh process: %v\n%s", t.Name(), err, out)
+	}
+	return false
+}
+
 func TestAliasUseLogUnaryInterceptor(t *testing.T) {
+	if !inFreshProcess(t) {
+		return
+	}
 	const method = "/example.Aliases/LogsAliasUse"
 	interceptor := example.AliasesPermissionsUnaryInterceptor()
 	handler := func(_ context.Context, _ interface{}) (interface{}, error) { return nil, nil }
@@ -291,6 +314,9 @@ func TestAliasUseLogUnaryInterceptor(t *testing.T) {
 }
 
 func TestAliasUseLogStreamInterceptor(t *testing.T) {
+	if !inFreshProcess(t) {
+		return
+	}
 	const method = "/example.Aliases/LogsAliasUseStream"
 	interceptor := example.AliasesPermissionsStreamInterceptor()
 	handler := func(_ interface{}, _ grpc.ServerStream) error { return nil }
