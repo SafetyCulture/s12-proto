@@ -29,9 +29,16 @@ extend google.protobuf.MethodOptions {
   // A flag has at most one alias. The alias is checked as a permission in its
   // own right, so a higher level of it satisfies it (admin:legacy satisfies an
   // alias of write:legacy). Every required flag must still be satisfied, by
-  // itself or its alias. Generation fails when an alias names a flag that is
-  // not in required_flags, a flag has more than one alias, an alias equals its
-  // flag or another of the method's required_flags, or either field is empty.
+  // itself or its alias. Generation fails when:
+  //   - either field is empty
+  //   - the flag or the alias isn't a <privilege>:<domain> claim, where
+  //     privilege is read, write or admin (lowercase) and domain is non-empty,
+  //     case-sensitive, and has no whitespace or further ':'
+  //   - an alias names a flag that is not in required_flags
+  //   - a flag has more than one alias, or lists the same alias twice
+  //   - an alias equals its flag or another of the method's required_flags
+  // A call admitted by an alias rather than its flag is logged once per
+  // process for each method, flag and alias.
   // For example:
   //     rpc PublishExample(Request) returns (Response) {
   //       option (s12.flags.permissions.required_flags) = "admin:example";
