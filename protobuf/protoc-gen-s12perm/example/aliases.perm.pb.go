@@ -11,6 +11,7 @@ import (
 	log "log"
 	credentials "sc-go.io/pkg/credentials"
 	jwtclaims "sc-go.io/pkg/jwtclaims"
+	sync "sync"
 )
 
 // AliasesPermissionsUnaryInterceptor is a gRPC unary server interceptor that validates the S12 JWT claims
@@ -22,15 +23,65 @@ func AliasesPermissionsUnaryInterceptor() grpc.UnaryServerInterceptor {
 		scopes, _ := ctx.Value(credentials.ContextKeyCredentialsScope).(credentials.Scope)
 		_ = scopes
 		if info.FullMethod == "/example.Aliases/Unary" {
-			if !scopes.IsAdmin() && !(c.HasPermission(jwtclaims.Permission("write:example")) || c.HasPermission(jwtclaims.Permission("write:legacy"))) {
-				log.Println("s12perm: claims does not contain the required permissions")
-				return ctx, status.Errorf(codes.PermissionDenied, "Permission Denied")
+			aliasOK0 := false
+			if !scopes.IsAdmin() {
+				flagOK0 := c.HasPermission(jwtclaims.Permission("write:example"))
+				aliasOK0 = !flagOK0 && c.HasPermission(jwtclaims.Permission("write:legacy"))
+				if !(flagOK0 || aliasOK0) {
+					log.Println("s12perm: claims does not contain the required permissions")
+					return ctx, status.Errorf(codes.PermissionDenied, "Permission Denied")
+				}
+			}
+			if aliasOK0 {
+				s12permAliasesLogAliasUse("/example.Aliases/Unary", "write:example", "write:legacy")
 			}
 		}
 		if info.FullMethod == "/example.Aliases/OneOfTwoAliased" {
-			if !scopes.IsAdmin() && !((c.HasPermission(jwtclaims.Permission("write:example")) || c.HasPermission(jwtclaims.Permission("write:legacy"))) && c.HasPermission(jwtclaims.Permission("read:users"))) {
-				log.Println("s12perm: claims does not contain the required permissions")
-				return ctx, status.Errorf(codes.PermissionDenied, "Permission Denied")
+			aliasOK0 := false
+			if !scopes.IsAdmin() {
+				flagOK0 := c.HasPermission(jwtclaims.Permission("write:example"))
+				aliasOK0 = !flagOK0 && c.HasPermission(jwtclaims.Permission("write:legacy"))
+				if !((flagOK0 || aliasOK0) && c.HasPermission(jwtclaims.Permission("read:users"))) {
+					log.Println("s12perm: claims does not contain the required permissions")
+					return ctx, status.Errorf(codes.PermissionDenied, "Permission Denied")
+				}
+			}
+			if aliasOK0 {
+				s12permAliasesLogAliasUse("/example.Aliases/OneOfTwoAliased", "write:example", "write:legacy")
+			}
+		}
+		if info.FullMethod == "/example.Aliases/LogsAliasUse" {
+			aliasOK0 := false
+			if !scopes.IsAdmin() {
+				flagOK0 := c.HasPermission(jwtclaims.Permission("write:example"))
+				aliasOK0 = !flagOK0 && c.HasPermission(jwtclaims.Permission("write:legacy"))
+				if !(flagOK0 || aliasOK0) {
+					log.Println("s12perm: claims does not contain the required permissions")
+					return ctx, status.Errorf(codes.PermissionDenied, "Permission Denied")
+				}
+			}
+			if aliasOK0 {
+				s12permAliasesLogAliasUse("/example.Aliases/LogsAliasUse", "write:example", "write:legacy")
+			}
+		}
+		if info.FullMethod == "/example.Aliases/SharedAlias" {
+			aliasOK0 := false
+			aliasOK1 := false
+			if !scopes.IsAdmin() {
+				flagOK0 := c.HasPermission(jwtclaims.Permission("write:a"))
+				aliasOK0 = !flagOK0 && c.HasPermission(jwtclaims.Permission("write:legacy"))
+				flagOK1 := c.HasPermission(jwtclaims.Permission("write:b"))
+				aliasOK1 = !flagOK1 && c.HasPermission(jwtclaims.Permission("write:legacy"))
+				if !((flagOK0 || aliasOK0) && (flagOK1 || aliasOK1)) {
+					log.Println("s12perm: claims does not contain the required permissions")
+					return ctx, status.Errorf(codes.PermissionDenied, "Permission Denied")
+				}
+			}
+			if aliasOK0 {
+				s12permAliasesLogAliasUse("/example.Aliases/SharedAlias", "write:a", "write:legacy")
+			}
+			if aliasOK1 {
+				s12permAliasesLogAliasUse("/example.Aliases/SharedAlias", "write:b", "write:legacy")
 			}
 		}
 		return handler(ctx, req)
@@ -46,11 +97,42 @@ func AliasesPermissionsStreamInterceptor() grpc.StreamServerInterceptor {
 		scopes, _ := stream.Context().Value(credentials.ContextKeyCredentialsScope).(credentials.Scope)
 		_ = scopes
 		if info.FullMethod == "/example.Aliases/ServerStream" {
-			if !scopes.IsAdmin() && !(c.HasPermission(jwtclaims.Permission("write:example")) || c.HasPermission(jwtclaims.Permission("write:legacy"))) {
-				log.Println("s12perm: claims does not contain the required permissions")
-				return status.Errorf(codes.PermissionDenied, "Permission Denied")
+			aliasOK0 := false
+			if !scopes.IsAdmin() {
+				flagOK0 := c.HasPermission(jwtclaims.Permission("write:example"))
+				aliasOK0 = !flagOK0 && c.HasPermission(jwtclaims.Permission("write:legacy"))
+				if !(flagOK0 || aliasOK0) {
+					log.Println("s12perm: claims does not contain the required permissions")
+					return status.Errorf(codes.PermissionDenied, "Permission Denied")
+				}
+			}
+			if aliasOK0 {
+				s12permAliasesLogAliasUse("/example.Aliases/ServerStream", "write:example", "write:legacy")
+			}
+		}
+		if info.FullMethod == "/example.Aliases/LogsAliasUseStream" {
+			aliasOK0 := false
+			if !scopes.IsAdmin() {
+				flagOK0 := c.HasPermission(jwtclaims.Permission("write:example"))
+				aliasOK0 = !flagOK0 && c.HasPermission(jwtclaims.Permission("write:legacy"))
+				if !(flagOK0 || aliasOK0) {
+					log.Println("s12perm: claims does not contain the required permissions")
+					return status.Errorf(codes.PermissionDenied, "Permission Denied")
+				}
+			}
+			if aliasOK0 {
+				s12permAliasesLogAliasUse("/example.Aliases/LogsAliasUseStream", "write:example", "write:legacy")
 			}
 		}
 		return handler(srv, stream)
+	}
+}
+
+var s12permAliasesAliasUses sync.Map
+
+// s12permAliasesLogAliasUse logs, once per method, flag and alias, a call that only the alias admitted.
+func s12permAliasesLogAliasUse(method, flag, alias string) {
+	if _, loaded := s12permAliasesAliasUses.LoadOrStore([3]string{method, flag, alias}, struct{}{}); !loaded {
+		log.Printf("s12perm: %s admitted on alias %q for flag %q", method, alias, flag)
 	}
 }

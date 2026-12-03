@@ -54,7 +54,41 @@ rpc PublishExample(Request) returns (Response) {
 }
 ```
 
-The flag and its alias are each checked with `HasPermission`, so a higher level of either satisfies it, and every required flag must still be met. A flag may have only one alias, and generation fails if an alias names a flag that isn't in `required_flags`, equals its flag or another of the method's `required_flags`, or leaves either field empty. A method without aliases generates the same code as before aliases existed.
+The flag and its alias are each checked with `HasPermission`, so a higher level of either satisfies it, and every required flag must still be met. A method without aliases generates the same code as before aliases existed.
+
+Generation fails when:
+
+- an entry leaves its flag or alias empty, or names a flag that isn't in `required_flags`
+- a flag has more than one alias, or lists the same alias twice
+- an alias equals its own flag, or another of the method's `required_flags`. In the second case every caller who meets that other flag would meet the aliased one too.
+- an aliased flag or an alias isn't a `<privilege>:<domain>` claim, where the privilege is exactly `read`, `write` or `admin` (lowercase) and the domain is non-empty and case-sensitive (`reportPreferences` is valid), with no whitespace and no further `:`. `HasPermission` ignores a held claim that doesn't parse and refuses a required one, so a malformed alias would lock out every holder of the old claim. Required flags without an alias aren't checked.
+
+Domains aren't restricted. An alias may sit in its own flag's domain, to tighten a privilege during a backfill (`admin:foo` aliased to `write:foo`), or in the domain of another required flag (`write:paths` aliased to `write:training` next to a required `read:training`). Privileges stack within a domain (`admin` > `write` > `read`), so check what such an alias admits: with `required_flags` `write:a` and `admin:b`, aliasing `write:a` to `read:b` lets every holder of `admin:b` in without `write:a`.
+
+**Sharing an alias**: two flags on one method may name the same alias. This is the supported way to split one old claim into two new ones:
+
+```proto
+rpc UpdateExample(Request) returns (Response) {
+  option (s12.flags.permissions.required_flags) = "write:a";
+  option (s12.flags.permissions.required_flags) = "write:b";
+  option (s12.flags.permissions.required_flag_aliases) = { flag: "write:a" alias: "write:legacy" };
+  option (s12.flags.permissions.required_flag_aliases) = { flag: "write:b" alias: "write:legacy" };
+}
+```
+
+A holder of `write:legacy` alone satisfies both flags, as does `write:a` with `write:b`, or either new claim with `write:legacy`. Shared aliases may also differ in privilege within their own domain (`write:legacy` on one flag, `admin:legacy` on another).
+
+**Upgrade order**: upgrade `protoc-gen-s12perm` first, or together with `s12/flags/permissions/permissions.proto`, before adding an alias. An older plugin doesn't know extension `20102`, so it generates without error but ignores the alias, locking out holders of the old claim. Upgrading the plugin alone is safe, since output for methods without aliases doesn't change.
+
+**Logging alias use**: when a call is admitted because its alias holds and its flag doesn't, the generated interceptor logs, through the standard `log` package:
+
+```text
+s12perm: /example.v1.ExampleService/PublishExample admitted on alias "admin:legacy" for flag "admin:example"
+```
+
+It logs once per process for each method, flag and alias, so a service still mostly serving holders of the old claim doesn't log every request. Calls admitted by the flag itself, admin-scope calls and denied calls don't log it. Files whose methods have no aliases don't get the logging code.
+
+**Retiring an alias**: the line is logged once per process, and only for calls that are admitted, so its absence shows that no admitted call relied on the alias only if your logs cover every instance from the moment it started. Once logged, later alias use by the same process is silent, so a line that has aged out of retention, or a window that starts after an instance did, proves nothing. A caller holding the alias but missing another required flag is denied and logs only the denial, so silence says nothing about it. Retire an alias once the permission backfill to the new claim is confirmed, and use the log as a check on that: after a deploy, collect each new instance's log from its start; once no old instance is left, no line across the new instances means no call they admitted has needed the alias. Calls an old instance served during the rollout aren't covered, since it may have logged before the deploy and stayed silent since. The check also relies on the first line having been collected, because a process doesn't log it again.
 
 ---
 

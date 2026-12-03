@@ -5,6 +5,7 @@ package plugin
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"google.golang.org/protobuf/compiler/protogen"
 	"google.golang.org/protobuf/proto"
@@ -17,6 +18,7 @@ import (
 const (
 	contextPackage = protogen.GoImportPath("context")
 	logPackage     = protogen.GoImportPath("log")
+	syncPackage    = protogen.GoImportPath("sync")
 )
 
 // Other library dependencies.
@@ -65,6 +67,9 @@ func GenerateFile(p *protogen.Plugin, file *protogen.File) *protogen.GeneratedFi
 func genSrvInterceptor(g *protogen.GeneratedFile, srv *protogen.Service) {
 	genUnaryInterceptor(g, srv)
 	genStreamInterceptor(g, srv)
+	if serviceHasAliases(srv) {
+		genAliasLogger(g, srv)
+	}
 }
 
 func genUnaryInterceptor(g *protogen.GeneratedFile, srv *protogen.Service) {
@@ -90,11 +95,9 @@ func genUnaryInterceptor(g *protogen.GeneratedFile, srv *protogen.Service) {
 
 		sname := fmt.Sprintf("/%s/%s", srv.Desc.FullName(), md.Desc.Name())
 		g.P("if info.FullMethod == \"", sname, "\" {")
+		aliases := aliasesByFlag(md)
 		if len(flags) > 0 {
-			g.P("if !scopes.IsAdmin() && !", permissionCheck(g, flags, aliasesByFlag(md)), " {")
-			g.P(logPackage.Ident("Println"), "(\"s12perm: claims does not contain the required permissions\")")
-			g.P("return ctx, ", grpcstatusPackage.Ident("Errorf"), "(", grpccodesPackage.Ident("PermissionDenied"), ", ", "\"Permission Denied\"", ")")
-			g.P("}")
+			genFlagCheck(g, flags, aliases, "return ctx, ")
 		}
 
 		if scopeFlag != "" {
@@ -104,6 +107,7 @@ func genUnaryInterceptor(g *protogen.GeneratedFile, srv *protogen.Service) {
 			g.P("}")
 		}
 
+		genAliasLog(g, srv, sname, flags, aliases)
 		g.P("}") // end if
 	}
 
@@ -137,11 +141,9 @@ func genStreamInterceptor(g *protogen.GeneratedFile, srv *protogen.Service) {
 
 		sname := fmt.Sprintf("/%s/%s", srv.Desc.FullName(), md.Desc.Name())
 		g.P("if info.FullMethod == \"", sname, "\" {")
+		aliases := aliasesByFlag(md)
 		if len(flags) > 0 {
-			g.P("if !scopes.IsAdmin() && !", permissionCheck(g, flags, aliasesByFlag(md)), " {")
-			g.P(logPackage.Ident("Println"), "(\"s12perm: claims does not contain the required permissions\")")
-			g.P("return ", grpcstatusPackage.Ident("Errorf"), "(", grpccodesPackage.Ident("PermissionDenied"), ", ", "\"Permission Denied\"", ")")
-			g.P("}")
+			genFlagCheck(g, flags, aliases, "return ")
 		}
 
 		if scopeFlag != "" {
@@ -150,6 +152,7 @@ func genStreamInterceptor(g *protogen.GeneratedFile, srv *protogen.Service) {
 			g.P("return ", grpcstatusPackage.Ident("Errorf"), "(", grpccodesPackage.Ident("PermissionDenied"), ", ", "\"Permission Denied\"", ")")
 			g.P("}")
 		}
+		genAliasLog(g, srv, sname, flags, aliases)
 		g.P("}")
 	}
 
@@ -159,35 +162,104 @@ func genStreamInterceptor(g *protogen.GeneratedFile, srv *protogen.Service) {
 	g.P()
 }
 
-// permissionCheck returns the expression that is true when the claims satisfy
-// every flag. A method without aliases checks all its flags in one
-// HasPermission call; with aliases, each flag is checked on its own so it can be
-// ORed with its alias.
-func permissionCheck(g *protogen.GeneratedFile, flags []string, aliases map[string]string) string {
-	permission := func(name string) string {
-		return fmt.Sprintf("%s(%q)", g.QualifiedGoIdent(jwtclaimsPackage.Ident("Permission")), name)
+func permission(g *protogen.GeneratedFile, name string) string {
+	return fmt.Sprintf("%s(%q)", g.QualifiedGoIdent(jwtclaimsPackage.Ident("Permission")), name)
+}
+
+// genFlagCheck emits the required_flags check, denying with ret. A method
+// without aliases checks all its flags in one HasPermission call. With aliases,
+// each aliased flag i records whether it held (flagOKi) or only its alias did
+// (aliasOKi), so genAliasLog can report admissions on the alias.
+func genFlagCheck(g *protogen.GeneratedFile, flags []string, aliases map[string]string, ret string) {
+	deny := func() {
+		g.P(logPackage.Ident("Println"), "(\"s12perm: claims does not contain the required permissions\")")
+		g.P(ret, grpcstatusPackage.Ident("Errorf"), "(", grpccodesPackage.Ident("PermissionDenied"), ", ", "\"Permission Denied\"", ")")
 	}
 
 	if len(aliases) == 0 {
 		var perms []string
 		for _, flag := range flags {
-			perms = append(perms, permission(flag))
+			perms = append(perms, permission(g, flag))
 		}
-		return "c.HasPermission(" + strings.Join(perms, ", ") + ")"
+		g.P("if !scopes.IsAdmin() && !c.HasPermission(", strings.Join(perms, ", "), ") {")
+		deny()
+		g.P("}")
+		return
 	}
 
-	var terms []string
+	var terms, checks []string
+	i := 0
 	for _, flag := range flags {
-		term := "c.HasPermission(" + permission(flag) + ")"
+		term := "c.HasPermission(" + permission(g, flag) + ")"
 		if alias, ok := aliases[flag]; ok {
-			term = "(" + term + " || c.HasPermission(" + permission(alias) + "))"
+			flagOK, aliasOK := fmt.Sprintf("flagOK%d", i), fmt.Sprintf("aliasOK%d", i)
+			g.P(aliasOK, " := false")
+			checks = append(checks,
+				flagOK+" := "+term,
+				aliasOK+" = !"+flagOK+" && c.HasPermission("+permission(g, alias)+")",
+			)
+			term = "(" + flagOK + " || " + aliasOK + ")"
+			i++
 		}
 		terms = append(terms, term)
 	}
-	if len(terms) == 1 {
-		return terms[0]
+	g.P("if !scopes.IsAdmin() {")
+	for _, check := range checks {
+		g.P(check)
 	}
-	return "(" + strings.Join(terms, " && ") + ")"
+	check := terms[0]
+	if len(terms) > 1 {
+		check = "(" + strings.Join(terms, " && ") + ")"
+	}
+	g.P("if !", check, " {")
+	deny()
+	g.P("}")
+	g.P("}")
+}
+
+// genAliasLog emits the alias-admission log calls for a method whose checks
+// have all passed, numbering aliased flags as genFlagCheck does.
+func genAliasLog(g *protogen.GeneratedFile, srv *protogen.Service, fullMethod string, flags []string, aliases map[string]string) {
+	i := 0
+	for _, flag := range flags {
+		alias, ok := aliases[flag]
+		if !ok {
+			continue
+		}
+		g.P("if aliasOK", i, " {")
+		g.P(aliasLoggerName(srv), "(", fmt.Sprintf("%q, %q, %q", fullMethod, flag, alias), ")")
+		g.P("}")
+		i++
+	}
+}
+
+func aliasLoggerName(srv *protogen.Service) string {
+	return "s12perm" + srv.GoName + "LogAliasUse"
+}
+
+func serviceHasAliases(srv *protogen.Service) bool {
+	for _, md := range srv.Methods {
+		if len(aliasesByFlag(md)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// genAliasLogger emits the service's alias-admission logger. It logs once per
+// process for each method, flag and alias, since callers are expected to hold
+// only the alias until their permissions are backfilled.
+func genAliasLogger(g *protogen.GeneratedFile, srv *protogen.Service) {
+	logged := "s12perm" + srv.GoName + "AliasUses"
+	g.P("var ", logged, " ", syncPackage.Ident("Map"))
+	g.P()
+	g.P("// ", aliasLoggerName(srv), " logs, once per method, flag and alias, a call that only the alias admitted.")
+	g.P("func ", aliasLoggerName(srv), "(method, flag, alias string) {")
+	g.P("if _, loaded := ", logged, ".LoadOrStore([3]string{method, flag, alias}, struct{}{}); !loaded {")
+	g.P(logPackage.Ident("Printf"), "(\"s12perm: %s admitted on alias %q for flag %q\", method, alias, flag)")
+	g.P("}")
+	g.P("}")
+	g.P()
 }
 
 func getFlagAliases(md *protogen.Method) []*permissions.FlagAlias {
@@ -212,8 +284,19 @@ func aliasesByFlag(md *protogen.Method) map[string]string {
 	return byFlag
 }
 
-// validateAliases enforces that each required flag has at most one alias, which
-// is a distinct claim.
+var claimPrivileges = map[string]bool{"read": true, "write": true, "admin": true}
+
+// parseClaim reports whether claim is a <privilege>:<domain> permission that
+// jwtclaims can match. HasPermission refuses a required claim that does not
+// parse, so a malformed alias admits nobody.
+func parseClaim(claim string) bool {
+	privilege, domain, found := strings.Cut(claim, ":")
+	return found && claimPrivileges[privilege] && domain != "" &&
+		!strings.Contains(domain, ":") && strings.IndexFunc(domain, unicode.IsSpace) < 0
+}
+
+// validateAliases enforces that each required flag has at most one alias, and
+// that the flag and alias are distinct, well-formed claims.
 func validateAliases(md *protogen.Method) error {
 	aliases := getFlagAliases(md)
 	if len(aliases) == 0 {
@@ -232,6 +315,8 @@ func validateAliases(md *protogen.Method) error {
 	for _, a := range aliases {
 		flag, alias := a.GetFlag(), a.GetAlias()
 		switch {
+		case flag == "" && alias == "":
+			return fail("an entry has neither a flag nor an alias")
 		case flag == "":
 			return fail("alias %q has no flag", alias)
 		case alias == "":
@@ -241,9 +326,16 @@ func validateAliases(md *protogen.Method) error {
 		case alias == flag:
 			return fail("flag %q is aliased to itself", flag)
 		case required[alias]:
-			return fail("alias %q of flag %q is also a required flag, which would let it satisfy both", alias, flag)
+			return fail("alias %q of flag %q is also a required flag, so any caller who meets it would meet flag %q too", alias, flag, flag)
+		case !parseClaim(flag):
+			return fail("flag %q is not a <privilege>:<domain> claim with privilege read, write or admin", flag)
+		case !parseClaim(alias):
+			return fail("alias %q of flag %q is not a <privilege>:<domain> claim with privilege read, write or admin", alias, flag)
 		}
 		if prev, ok := seen[flag]; ok {
+			if prev == alias {
+				return fail("flag %q has duplicate alias %q", flag, alias)
+			}
 			return fail("flag %q has more than one alias (%q and %q); a flag may have only one", flag, prev, alias)
 		}
 		seen[flag] = alias

@@ -20,6 +20,20 @@ service Aliases {
         option (s12.flags.permissions.required_flags) = "read:users";
         option (s12.flags.permissions.required_flag_aliases) = { flag: "write:example" alias: "write:legacy" };
     }
+    rpc LogsAliasUse(AliasRequest) returns (AliasResponse) {
+        option (s12.flags.permissions.required_flags) = "write:example";
+        option (s12.flags.permissions.required_flag_aliases) = { flag: "write:example" alias: "write:legacy" };
+    }
+    rpc LogsAliasUseStream(AliasRequest) returns (stream AliasResponse) {
+        option (s12.flags.permissions.required_flags) = "write:example";
+        option (s12.flags.permissions.required_flag_aliases) = { flag: "write:example" alias: "write:legacy" };
+    }
+    rpc SharedAlias(AliasRequest) returns (AliasResponse) {
+        option (s12.flags.permissions.required_flags) = "write:a";
+        option (s12.flags.permissions.required_flags) = "write:b";
+        option (s12.flags.permissions.required_flag_aliases) = { flag: "write:a" alias: "write:legacy" };
+        option (s12.flags.permissions.required_flag_aliases) = { flag: "write:b" alias: "write:legacy" };
+    }
 }
 
 message AliasRequest {}
