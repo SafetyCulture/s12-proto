@@ -57,7 +57,7 @@ See [docs/plugins.md](docs/plugins.md) for the full plugin reference, including 
 
 ```sh
 buf lint
-buf breaking --against '.git#branch=master'
+buf breaking --against '.git#branch=main'
 ```
 
 ## Running tests
